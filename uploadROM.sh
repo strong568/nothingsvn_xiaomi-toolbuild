@@ -100,7 +100,12 @@ rclone "${RCLONE_OPTS[@]}" copy "$output_file" "$GDRIVE_TARGET/" || {
 }
 
 upload "Clean Workflow.."
-rm -rf $work_dir/out
-rm -rf $work_dir/build
+rm -rf "$work_dir/build"
+if [[ "${SKIP_CLEAN_OUT:-false}" != "true" ]]; then
+    rm -rf "$work_dir/out"
+else
+    rm -rf "$work_dir/out/${os_type}_${device_code}_${base_rom_code}"
+fi
 
 upload "Build ${os_type} for ${device_code} successful!"
+
