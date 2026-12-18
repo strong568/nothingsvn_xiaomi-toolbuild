@@ -80,15 +80,21 @@ jobs:
           fi
 
           if [ -n "$RCLONE_CONFIG_DATA" ]; then
-            printf '%s\n' "$RCLONE_CONFIG_DATA" > /tmp/rclone_raw.secret
+            printf '%s\n' "$RCLONE_CONFIG_DATA" | tr -d '\r' > /tmp/rclone_raw.secret
             chmod 600 /tmp/rclone_raw.secret
+            echo "[INFO] Remotes trong secret:"
+            rclone --config=/tmp/rclone_raw.secret listremotes || echo "[WARNING] Không đọc được remote nào từ RCLONE_CONFIG"
           else
             echo "[WARNING] Secret RCLONE_CONFIG đang trống, sẽ bỏ qua Google Drive."
           fi
 
-          # Bắt mã lỗi để không dừng job nếu rclone/Google Drive bị lỗi sau khi đã nén xong ZIP
+          RCLONE_ENV=(SKIP_CLEAN_OUT=true ALLOW_GDRIVE_FAIL=true)
+          if [ -s /tmp/rclone_raw.secret ]; then
+            RCLONE_ENV+=(RCLONE_CONFIG=/tmp/rclone_raw.secret RCLONE_RAW_FILE=/tmp/rclone_raw.secret)
+          fi
+
           UPLOAD_RC=0
-          sudo RCLONE_RAW_FILE=/tmp/rclone_raw.secret SKIP_CLEAN_OUT=true ALLOW_GDRIVE_FAIL=true bash uploadROM.sh || UPLOAD_RC=$?
+          sudo "${RCLONE_ENV[@]}" bash uploadROM.sh || UPLOAD_RC=$?
 
           if [ "$UPLOAD_RC" -ne 0 ]; then
             echo "[WARNING] uploadROM.sh kết thúc với mã lỗi $UPLOAD_RC (lỗi Google Drive/rclone). Tiếp tục kiểm tra file ZIP để đẩy Gofile & GitHub Releases."
@@ -104,6 +110,7 @@ jobs:
           fi
 
           sudo rm -f /tmp/rclone_raw.secret /tmp/rclone_gha.conf /tmp/rclone_runtime.conf .gdrive_link
+
 
       - name: Locate Built ROM & Free Build Temp Space
         run: |
