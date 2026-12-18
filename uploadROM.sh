@@ -1,7 +1,9 @@
 work_dir=$(pwd)
 source $work_dir/functions.sh
-RCLONE_CONFIG_1DRIVE="$work_dir/rclone.conf"
-ONEDRIVE_REMOTE="starxONEDRIVE"
+
+GDRIVE_REMOTE="gdrive"
+GDRIVE_BASE_DIR="Xiaomi-Nothingsvn"
+
 os_type=$(cat $work_dir/bin/ddevice/os_type.txt)
 base_rom_code=$(cat $work_dir/bin/ddevice/base_rom_code.txt)
 androidVER=$(cat $work_dir/bin/ddevice/androidver.txt)
@@ -23,16 +25,13 @@ if [ "$1" == "setup" ]; then
   exit 0
 fi
 
-
 if [[ $(git branch --show-current) == "beta" ]]; then
-    polyxver="$(cat Version)"
-	status="Development"
+    status="Development"
 else
-    polyxver="$(cat Version)"
-	status="Official"
+    status="Official"
 fi
 
-if [[ $rom_os == "MIUI" ]];then
+if [[ $rom_os == "MIUI" ]]; then
     os_type="MIUI"
 else
     os_type="HyperOS"
@@ -44,7 +43,7 @@ zstd --rm $work_dir/build/baserom/images/super.img -o $work_dir/build/baserom/im
 repack "Generating flashing script"
 if [[ ${baserom_type} == 'payload' ]]; then
     mkdir -p $work_dir/out/${os_type}_${device_code}_${base_rom_code}/images/
-	mv -f $work_dir/build/baserom/images/super.img.zst $work_dir/out/${os_type}_${device_code}_${base_rom_code}/
+    mv -f $work_dir/build/baserom/images/super.img.zst $work_dir/out/${os_type}_${device_code}_${base_rom_code}/
     mv -f $work_dir/build/baserom/images/*.img $work_dir/out/${os_type}_${device_code}_${base_rom_code}/images/
 elif [[ ${baserom_type} == 'br' ]]; then
     mkdir -p $work_dir/out/${os_type}_${device_code}_${base_rom_code}/images/
@@ -59,41 +58,49 @@ cp -rf $work_dir/bin/script2flash/cust.img $work_dir/out/${os_type}_${device_cod
 echo $device_f > $work_dir/out/${os_type}_${device_code}_${base_rom_code}/META-INF/Data/DeviceCode
 repack "Done"
 
-
-find out/${os_type}_${device_code}_${base_rom_code} |xargs touch
+find out/${os_type}_${device_code}_${base_rom_code} | xargs touch
 pushd out/${os_type}_${device_code}_${base_rom_code}/ || exit
 zip -r ${os_type}_${device_code}_${base_rom_code}.zip ./*
 mv ${os_type}_${device_code}_${base_rom_code}.zip ../
 popd || exit
-hash=$(md5sum out/${os_type}_${device_code}_${base_rom_code}.zip |head -c 5)
-mv out/${os_type}_${device_code}_${base_rom_code}.zip out/${os_type}_${polyxver}_${device_code}_${base_rom_code}_${hash}_${status}.zip
-repack "Build completed"    
-repack "Output: "
-repack "$(pwd)/out/${os_type}_${polyxver}_${device_code}_${base_rom_code}_${hash}_${status}.zip"
-upload "Uploading"
-output_file="out/${os_type}_${polyxver}_${device_code}_${base_rom_code}_${hash}_${status}.zip"
 
-if [[ $rom_os == "MIUI" ]];then
+hash=$(md5sum out/${os_type}_${device_code}_${base_rom_code}.zip | head -c 5)
+output_file="out/${os_type}_${device_code}_${base_rom_code}_${hash}_${status}.zip"
+mv "out/${os_type}_${device_code}_${base_rom_code}.zip" "$output_file"
+
+repack "Build completed"
+repack "Output: "
+repack "$(pwd)/$output_file"
+
+if [[ $rom_os == "MIUI" ]]; then
     uploaddir="MIUI"
 else
     uploaddir="HyperOS"
 fi
 
-# 1drive
-if [[ $rom_os == "MIUI" ]]; then
-    rclone -v --config="$RCLONE_CONFIG_1DRIVE" copy "$output_file" "$ONEDRIVE_REMOTE:NTBuild/${uploaddir}/${polyxver}/${device_code}/" || {
-        upload "Error uploading file to OneDrive: $FILENAME"
-        exit 1
-    }
-else
-    rclone -v --config="$RCLONE_CONFIG_1DRIVE" copy "$output_file" "$ONEDRIVE_REMOTE:NTBuild/${uploaddir}/${polyxver}/${device_code}/" || {
-        upload "Error uploading file to OneDrive: $FILENAME"
-        exit 1
-    }
-fi  
+# Tự động dùng biến môi trường RCLONE_CONFIG (hoặc fallback sang $work_dir/rclone.conf nếu chưa set)
+RCLONE_OPTS=(-v)
+if [[ -z "$RCLONE_CONFIG" && -f "$work_dir/rclone.conf" ]]; then
+    RCLONE_OPTS+=(--config="$work_dir/rclone.conf")
+fi
+
+# Google Drive
+GDRIVE_TARGET="${GDRIVE_REMOTE}:${GDRIVE_BASE_DIR}/${uploaddir}/${device_code}"
+
+upload "Checking/Creating folder on Google Drive..."
+rclone "${RCLONE_OPTS[@]}" mkdir "$GDRIVE_TARGET" || {
+    upload "Error creating folder on Google Drive: $GDRIVE_TARGET"
+    exit 1
+}
+
+upload "Uploading to Google Drive..."
+rclone "${RCLONE_OPTS[@]}" copy "$output_file" "$GDRIVE_TARGET/" || {
+    upload "Error uploading file to Google Drive: $output_file"
+    exit 1
+}
 
 upload "Clean Workflow.."
 rm -rf $work_dir/out
 rm -rf $work_dir/build
 
-upload "Build ${os_type}_${polyxver} for ${device_code} successfull!"
+upload "Build ${os_type} for ${device_code} successful!"
