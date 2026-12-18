@@ -14,6 +14,9 @@ on:
 jobs:
   Build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
     steps:
       - name: Maximize build space
         uses: easimon/maximize-build-space@master
@@ -49,7 +52,6 @@ jobs:
         run: |
           sudo bash setup.sh
 
-
       - name: Giving permission
         run: |
           sudo chmod -R 777 *
@@ -68,6 +70,7 @@ jobs:
         env:
           RCLONE_CONFIG_DATA: ${{ secrets.RCLONE_CONFIG }}
           SKIP_CLEAN_OUT: 'true'
+          ALLOW_GDRIVE_FAIL: 'true'
         run: |
           set -e
           touch /tmp/pack_start
@@ -77,27 +80,30 @@ jobs:
           fi
 
           if [ -n "$RCLONE_CONFIG_DATA" ]; then
-            if printf '%s' "$RCLONE_CONFIG_DATA" | grep -q '\['; then
-              printf '%s\n' "$RCLONE_CONFIG_DATA" > /tmp/rclone_gha.conf
-              chmod 600 /tmp/rclone_gha.conf
-              export RCLONE_CONFIG="/tmp/rclone_gha.conf"
-            else
-              export RCLONE_CONFIG="$RCLONE_CONFIG_DATA"
-            fi
+            printf '%s\n' "$RCLONE_CONFIG_DATA" > /tmp/rclone_raw.secret
+            chmod 600 /tmp/rclone_raw.secret
+          else
+            echo "[WARNING] Secret RCLONE_CONFIG đang trống, sẽ bỏ qua Google Drive."
           fi
 
-          sudo -E bash uploadROM.sh
+          # Bắt mã lỗi để không dừng job nếu rclone/Google Drive bị lỗi sau khi đã nén xong ZIP
+          UPLOAD_RC=0
+          sudo RCLONE_RAW_FILE=/tmp/rclone_raw.secret SKIP_CLEAN_OUT=true ALLOW_GDRIVE_FAIL=true bash uploadROM.sh || UPLOAD_RC=$?
+
+          if [ "$UPLOAD_RC" -ne 0 ]; then
+            echo "[WARNING] uploadROM.sh kết thúc với mã lỗi $UPLOAD_RC (lỗi Google Drive/rclone). Tiếp tục kiểm tra file ZIP để đẩy Gofile & GitHub Releases."
+          fi
 
           if [ -s .gdrive_link ]; then
             GDRIVE_URL=$(cat .gdrive_link)
             echo "[SUCCESS] Google Drive URL: $GDRIVE_URL"
             echo "GDRIVE_URL=$GDRIVE_URL" >> "$GITHUB_ENV"
           else
-            echo "[WARNING] Không lấy được link Google Drive."
-            echo "GDRIVE_URL=Không tạo được link" >> "$GITHUB_ENV"
+            echo "[WARNING] Không lấy được link Google Drive (vẫn tiếp tục Gofile & Releases)."
+            echo "GDRIVE_URL=Upload thất bại (bỏ qua)" >> "$GITHUB_ENV"
           fi
 
-          sudo rm -f /tmp/rclone_gha.conf .gdrive_link
+          sudo rm -f /tmp/rclone_raw.secret /tmp/rclone_gha.conf /tmp/rclone_runtime.conf .gdrive_link
 
       - name: Locate Built ROM & Free Build Temp Space
         run: |
