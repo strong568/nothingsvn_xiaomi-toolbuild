@@ -99,6 +99,17 @@ rclone "${RCLONE_OPTS[@]}" copy "$output_file" "$GDRIVE_TARGET/" || {
     exit 1
 }
 
+upload "Getting Google Drive share link..."
+file_name=$(basename "$output_file")
+gdrive_link=$(rclone "${RCLONE_OPTS[@]}" link "${GDRIVE_TARGET}/${file_name}" 2>/dev/null || true)
+
+if [[ -n "$gdrive_link" ]]; then
+    upload "Google Drive Link: $gdrive_link"
+    echo "$gdrive_link" > "$work_dir/.gdrive_link"
+else
+    upload "Warning: Could not generate Google Drive link."
+fi
+
 upload "Clean Workflow.."
 rm -rf "$work_dir/build"
 if [[ "${SKIP_CLEAN_OUT:-false}" != "true" ]]; then
