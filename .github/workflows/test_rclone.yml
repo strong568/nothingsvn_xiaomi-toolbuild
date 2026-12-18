@@ -45,7 +45,7 @@ jobs:
 
           TARGET="/tmp/rclone_runtime.conf"
           TEST_FILE="/tmp/rclone_test_$(date +%Y%m%d_%H%M%S).txt"
-          BASE_DIR="Xiaomi-Nothingsvn/_test"
+          BASE_DIR="Xiaomi-NothingsVN/_test"
           GDRIVE_REMOTE="gdrive"
 
           raw_data=$(cat "$RCLONE_RAW_FILE")
