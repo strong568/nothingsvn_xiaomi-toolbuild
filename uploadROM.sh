@@ -82,6 +82,16 @@ fi
 
 # Chuẩn hóa rclone config (hỗ trợ INI chuẩn, JSON token thuần, hoặc Base64)
 RCLONE_CONF_FILE=""
+append_optional_oauth_client() {
+    local target="$1"
+    if [[ -n "${RCLONE_CLIENT_ID:-}" && -n "${RCLONE_CLIENT_SECRET:-}" ]]; then
+        cat >> "$target" <<EOF
+client_id = ${RCLONE_CLIENT_ID}
+client_secret = ${RCLONE_CLIENT_SECRET}
+EOF
+    fi
+}
+
 write_rclone_conf_from_data() {
     local raw_data="$1"
     local target="/tmp/rclone_runtime.conf"
@@ -107,6 +117,7 @@ type = drive
 scope = drive
 token = ${compact_json}
 EOF
+        append_optional_oauth_client "$target"
         chmod 600 "$target"
         RCLONE_CONF_FILE="$target"
         return 0
@@ -129,6 +140,7 @@ type = drive
 scope = drive
 token = ${compact_decoded}
 EOF
+        append_optional_oauth_client "$target"
         chmod 600 "$target"
         RCLONE_CONF_FILE="$target"
         return 0
@@ -171,7 +183,25 @@ elif [[ -z "$RCLONE_CONF_FILE" ]]; then
     upload "[ERROR] Không tìm thấy cấu hình rclone hợp lệ! Hãy kiểm tra Repository Secret 'RCLONE_CONFIG'."
     GDRIVE_FAILED=true
 else
-    RCLONE_OPTS=(-v --config="$RCLONE_CONF_FILE")
+    RCLONE_BASE_OPTS=(
+        -v
+        --config="$RCLONE_CONF_FILE"
+        --tpslimit=2
+        --drive-pacer-min-sleep=500ms
+        --drive-pacer-burst=5
+        --retries=5
+        --retries-sleep=20s
+        --low-level-retries=10
+        --contimeout=60s
+        --timeout=5m
+    )
+    RCLONE_UPLOAD_OPTS=(
+        "${RCLONE_BASE_OPTS[@]}"
+        --transfers=1
+        --drive-chunk-size=128M
+        --stats=30s
+    )
+
     list_output=$(rclone --config="$RCLONE_CONF_FILE" listremotes 2>&1)
     list_rc=$?
 
@@ -193,14 +223,26 @@ else
             GDRIVE_TARGET="${GDRIVE_REMOTE}:${GDRIVE_BASE_DIR}/${uploaddir}/${device_code}"
 
             upload "Checking/Creating folder on Google Drive ($GDRIVE_TARGET)..."
-            if ! rclone "${RCLONE_OPTS[@]}" mkdir "$GDRIVE_TARGET"; then
+            if ! rclone "${RCLONE_BASE_OPTS[@]}" mkdir "$GDRIVE_TARGET"; then
                 upload "Error creating folder on Google Drive: $GDRIVE_TARGET"
                 GDRIVE_FAILED=true
             fi
 
             if [[ "$GDRIVE_FAILED" != "true" ]]; then
-                upload "Uploading to Google Drive..."
-                if ! rclone "${RCLONE_OPTS[@]}" copy "$output_file" "$GDRIVE_TARGET/"; then
+                upload_ok=false
+                for attempt in 1 2; do
+                    upload "Uploading to Google Drive (attempt ${attempt}/2)..."
+                    if rclone "${RCLONE_UPLOAD_OPTS[@]}" copy "$output_file" "$GDRIVE_TARGET/"; then
+                        upload_ok=true
+                        break
+                    fi
+                    if [[ "$attempt" -lt 2 ]]; then
+                        upload "Upload failed (HTTP 429 hoặc lỗi mạng tạm thời). Chờ 60s rồi thử lại..."
+                        sleep 60
+                    fi
+                done
+
+                if [[ "$upload_ok" != "true" ]]; then
                     upload "Error uploading file to Google Drive: $output_file"
                     GDRIVE_FAILED=true
                 fi
@@ -209,7 +251,7 @@ else
             if [[ "$GDRIVE_FAILED" != "true" ]]; then
                 upload "Getting Google Drive share link..."
                 file_name=$(basename "$output_file")
-                gdrive_link=$(rclone "${RCLONE_OPTS[@]}" link "${GDRIVE_TARGET}/${file_name}" | grep -E '^https?://' | head -n 1 || true)
+                gdrive_link=$(rclone "${RCLONE_BASE_OPTS[@]}" link "${GDRIVE_TARGET}/${file_name}" | grep -E '^https?://' | head -n 1 || true)
 
                 if [[ -n "$gdrive_link" ]]; then
                     upload "Google Drive Link: $gdrive_link"
