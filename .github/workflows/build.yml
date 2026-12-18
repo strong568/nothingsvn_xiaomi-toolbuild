@@ -6,20 +6,14 @@ on:
       input_url:
         description: 'URL of the ROM to build'
         required: true
-      
+
+permissions:
+  contents: write
+
 jobs:
-  Initialize:
+  Build:
     runs-on: ubuntu-latest
     steps:
-      - name: Clean All Unused file,application
-        run: |
-          docker rmi `docker images -q` || true
-          sudo rm -rf /usr/share/dotnet /etc/mysql /etc/php /etc/sudo apt/sources.list.d || true
-          sudo apt -y purge azure-cli ghc* zulu* hhvm llvm* firefox google* dotnet* powershell mysql* php* || true
-          sudo apt -y autoremove --purge || true
-          sudo apt -y autoclean || true
-          sudo apt clean || true
-
       - name: Maximize build space
         uses: easimon/maximize-build-space@master
         with:
@@ -28,16 +22,19 @@ jobs:
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
+          remove-codeql: 'true'
 
-      - name: Set up Time
+      - name: Clean Docker and APT cache
         run: |
-          echo "Setting Vienam timezone"
+          docker system prune -af || true
+          sudo apt-get autoremove -y --purge || true
+          sudo apt-get clean || true
+
+      - name: Set up Timezone
+        run: |
+          echo "Setting Vietnam timezone"
           sudo timedatectl set-timezone Asia/Ho_Chi_Minh
 
-  Build:
-    needs: Initialize
-    runs-on: ubuntu-latest
-    steps:
       - name: Install OpenJDK
         uses: actions/setup-java@v4
         with:
@@ -45,36 +42,112 @@ jobs:
           java-version: '17'
 
       - name: Checkout repository
-        uses: actions/checkout@main
+        uses: actions/checkout@v4
 
       - name: Install Stuff
         run: |
           sudo bash setup.sh
-        
+
       - name: Giving permission
         run: |
-          sudo chmod 777 -R *
+          sudo chmod -R 777 *
 
-      - name: Build ROM...
+      - name: Build ROM
         env:
           INPUT_URL: ${{ inputs.input_url }}
         run: |
           sudo bash build.sh "$INPUT_URL"
 
-      - name: Pack ROM...
+      - name: Pack ROM
         run: |
           sudo bash packROM.sh
 
-      - name: Setup Rclone...
+      - name: Detect Packed ROM Info
         run: |
-          sudo -E bash uploadROM.sh setup "${{ secrets.GH_TOKEN }}" "${{ secrets.GH_REPO }}" "${{ secrets.RCLONE_TOKEN_PATH }}"
-          
-      - name: Upload ROM...
-        run: |
-          sudo -E bash uploadROM.sh
-      
-      - name: Update Database and Notificaton to Telegram
+          ROM_PATH=$(find "$GITHUB_WORKSPACE" /tmp -maxdepth 3 -type f -name "*.zip" -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+          if [ -n "$ROM_PATH" ]; then
+            echo "ROM_NAME=$(basename "$ROM_PATH")" >> "$GITHUB_ENV"
+            echo "ROM_SIZE=$(du -h "$ROM_PATH" | cut -f1)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Setup Rclone
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TG_TOKEN }}
+          RCLONE_CONF_DATA: ${{ secrets.RCLONE_CONFIG }}
         run: |
-          
+          if [ -z "$RCLONE_CONF_DATA" ]; then
+            echo "[ERROR] Secret RCLONE_CONFIG đang trống!"
+            exit 1
+          fi
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -fsSL https://rclone.org/install.sh | sudo bash
+          fi
+          mkdir -p "$HOME/.config/rclone"
+          sudo mkdir -p /root/.config/rclone
+          printf '%s\n' "$RCLONE_CONF_DATA" > "$HOME/.config/rclone/rclone.conf"
+          sudo cp "$HOME/.config/rclone/rclone.conf" /root/.config/rclone/rclone.conf
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          sudo chmod 600 /root/.config/rclone/rclone.conf
+          echo "Danh sách remote rclone hiện có:"
+          sudo rclone listremotes
+
+      - name: Upload ROM
+        run: |
+          set -o pipefail
+          sudo bash uploadROM.sh 2>&1 | tee upload.log
+
+      - name: Get Google Drive Link & Create Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_URL: ${{ inputs.input_url }}
+        run: |
+          # 1. Ưu tiên lấy link Google Drive nếu uploadROM.sh đã in ra log
+          GDRIVE_LINK=$(grep -Eo 'https://drive\.google\.com/[^[:space:]"'\''<>]+' upload.log | tail -n 1 || true)
+
+          # 2. Nếu log chưa có link, tự động gọi rclone link tìm trên remote
+          if [ -z "$GDRIVE_LINK" ]; then
+            REMOTE=$(sudo rclone listremotes | head -n 1)
+            if [ -n "$REMOTE" ]; then
+              if [ -n "$ROM_NAME" ]; then
+                GDRIVE_LINK=$(sudo rclone link "${REMOTE}Xiaomi-Nothingsvn/${ROM_NAME}" 2>/dev/null || true)
+
+                if [ -z "$GDRIVE_LINK" ]; then
+                  FOUND_PATH=$(sudo rclone lsf -R --files-only "${REMOTE}Xiaomi-Nothingsvn" 2>/dev/null | grep -F "$ROM_NAME" | head -n 1 || true)
+                  if [ -n "$FOUND_PATH" ]; then
+                    GDRIVE_LINK=$(sudo rclone link "${REMOTE}Xiaomi-Nothingsvn/${FOUND_PATH}" 2>/dev/null || true)
+                  fi
+                fi
+
+                if [ -z "$GDRIVE_LINK" ]; then
+                  GDRIVE_LINK=$(sudo rclone link "${REMOTE}${ROM_NAME}" 2>/dev/null || true)
+                fi
+              fi
+
+              # Fallback về link thư mục nếu không tìm thấy đúng tên file
+              if [ -z "$GDRIVE_LINK" ]; then
+                GDRIVE_LINK=$(sudo rclone link "${REMOTE}Xiaomi-Nothingsvn" 2>/dev/null || true)
+              fi
+            fi
+          fi
+
+          BUILD_TIME=$(date '+%Y-%m-%d %H:%M')
+          TAG_NAME="release-$(date '+%Y%m%d-%H%M%S')"
+          RELEASE_TITLE="${ROM_NAME:-NothingsVN ROM Build ($BUILD_TIME)}"
+
+          cat <<EOF > release_notes.md
+          ## NothingsVN Xiaomi ROM Build
+
+          - **File ROM:** \`${ROM_NAME:-Không xác định}\`
+          - **Dung lượng:** ${ROM_SIZE:-N/A}
+          - **Thời gian build:** ${BUILD_TIME} (GMT+7)
+          - **Link Google Drive:** ${GDRIVE_LINK:-Không lấy được link tự động (vui lòng kiểm tra Google Drive)}
+          - **ROM gốc:** ${INPUT_URL}
+          EOF
+
+          # Hiển thị luôn ở tab Summary của workflow run
+          cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
+
+          # Tạo GitHub Release mới
+          gh release create "$TAG_NAME" \
+            --title "$RELEASE_TITLE" \
+            --notes-file release_notes.md
+            
