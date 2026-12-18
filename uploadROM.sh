@@ -4,7 +4,7 @@ work_dir=$(pwd)
 source "$work_dir/functions.sh"
 
 GDRIVE_REMOTE="gdrive"
-GDRIVE_BASE_DIR="Xiaomi-Nothingsvn"
+GDRIVE_BASE_DIR="Xiaomi-NothingsVN"
 
 os_type=$(cat "$work_dir/bin/ddevice/os_type.txt")
 base_rom_code=$(cat "$work_dir/bin/ddevice/base_rom_code.txt")
