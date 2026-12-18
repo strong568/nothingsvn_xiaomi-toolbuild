@@ -1,0 +1,135 @@
+name: Test Rclone Config
+
+on:
+  workflow_dispatch:
+    inputs:
+      cleanup:
+        description: 'Xóa file test trên Drive sau khi kiểm tra xong'
+        type: boolean
+        required: false
+        default: true
+
+jobs:
+  test-rclone:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Install rclone
+        run: |
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -s https://rclone.org/install.sh | sudo bash
+          fi
+          rclone version | head -n 1
+
+      - name: Test RCLONE_CONFIG
+        env:
+          RCLONE_CONFIG_DATA: ${{ secrets.RCLONE_CONFIG }}
+          CLEANUP: ${{ inputs.cleanup }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RCLONE_CONFIG_DATA:-}" ]; then
+            echo "::error::Secret RCLONE_CONFIG đang trống! Kiểm tra Settings -> Secrets and variables -> Actions -> Repository secrets."
+            exit 1
+          fi
+
+          printf '%s\n' "$RCLONE_CONFIG_DATA" > /tmp/rclone_raw.secret
+          chmod 600 /tmp/rclone_raw.secret
+          echo "[INFO] Đã đọc secret (độ dài: $(wc -c < /tmp/rclone_raw.secret) bytes)"
+
+          # Chạy qua sudo giống hệt cách Build_release.yml gọi uploadROM.sh
+          sudo RCLONE_RAW_FILE=/tmp/rclone_raw.secret CLEANUP="$CLEANUP" bash -s <<'EOF'
+          set -euo pipefail
+
+          TARGET="/tmp/rclone_runtime.conf"
+          TEST_FILE="/tmp/rclone_test_$(date +%Y%m%d_%H%M%S).txt"
+          BASE_DIR="Xiaomi-Nothingsvn/_test"
+          GDRIVE_REMOTE="gdrive"
+
+          raw_data=$(cat "$RCLONE_RAW_FILE")
+          clean_data=$(printf '%s' "$raw_data" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/./,$!d')
+
+          FORMAT=""
+          if printf '%s\n' "$clean_data" | grep -qE '^\[[^]]+\]'; then
+            printf '%s\n' "$clean_data" > "$TARGET"
+            FORMAT="INI"
+          elif [[ "$clean_data" == \{* ]]; then
+            compact_json=$(printf '%s' "$clean_data" | tr -d '\n\r')
+            printf '[gdrive]\ntype = drive\nscope = drive\ntoken = %s\n' "$compact_json" > "$TARGET"
+            FORMAT="JSON token"
+          else
+            decoded=$(printf '%s' "$clean_data" | tr -d '\n\r ' | base64 -d 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/./,$!d' || true)
+            if printf '%s\n' "$decoded" | grep -qE '^\[[^]]+\]'; then
+              printf '%s\n' "$decoded" > "$TARGET"
+              FORMAT="Base64 -> INI"
+            elif [[ "$decoded" == \{* ]]; then
+              compact_decoded=$(printf '%s' "$decoded" | tr -d '\n\r')
+              printf '[gdrive]\ntype = drive\nscope = drive\ntoken = %s\n' "$compact_decoded" > "$TARGET"
+              FORMAT="Base64 -> JSON token"
+            fi
+          fi
+
+          if [[ -z "$FORMAT" ]]; then
+            echo "::error::Không nhận diện được định dạng RCLONE_CONFIG (cần INI có [gdrive], JSON token, hoặc Base64)."
+            exit 1
+          fi
+
+          chmod 600 "$TARGET"
+          echo "[OK] Định dạng phát hiện: $FORMAT"
+
+          # Chỉ in section và khóa type/scope, ẩn toàn bộ giá trị nhạy cảm
+          echo "[INFO] Cấu trúc config (đã ẩn token):"
+          grep -E '^\[[^]]+\]|^[a-zA-Z0-9_-]+[[:space:]]*=' "$TARGET" | sed -E 's/^((type|scope)[[:space:]]*=.*)/\1/; t; s/^([a-zA-Z0-9_-]+[[:space:]]*=).*/\1 <hidden>/' || true
+
+          if ! list_output=$(rclone --config="$TARGET" listremotes 2>&1); then
+            echo "::error::rclone listremotes lỗi: $list_output"
+            exit 1
+          fi
+
+          available_remotes=$(printf '%s\n' "$list_output" | tr -d '\r' | sed '/^[[:space:]]*$/d')
+          echo "[INFO] Detected rclone remotes: ${available_remotes:-<none>}"
+
+          if [[ -z "$available_remotes" ]]; then
+            echo "::error::Config không chứa remote nào hợp lệ."
+            exit 1
+          fi
+
+          if ! printf '%s\n' "$available_remotes" | grep -qx "${GDRIVE_REMOTE}:"; then
+            GDRIVE_REMOTE=$(printf '%s\n' "$available_remotes" | head -n 1 | tr -d ':')
+          fi
+
+          REMOTE_DIR="${GDRIVE_REMOTE}:${BASE_DIR}"
+          echo "[INFO] Thử tạo thư mục: $REMOTE_DIR"
+          rclone -v --config="$TARGET" mkdir "$REMOTE_DIR"
+
+          echo "rclone test OK at $(date -u +'%Y-%m-%dT%H:%M:%SZ')" > "$TEST_FILE"
+          FILE_NAME=$(basename "$TEST_FILE")
+
+          echo "[INFO] Thử upload file nhỏ ($FILE_NAME)..."
+          rclone -v --config="$TARGET" copy "$TEST_FILE" "$REMOTE_DIR/"
+
+          echo "[INFO] Thử lấy link chia sẻ..."
+          SHARE_LINK=$(rclone --config="$TARGET" link "${REMOTE_DIR}/${FILE_NAME}" 2>&1 || true)
+          if printf '%s\n' "$SHARE_LINK" | grep -qE '^https?://'; then
+            echo "[OK] Link chia sẻ: $SHARE_LINK"
+          else
+            echo "::warning::Upload xong nhưng không tạo được link chia sẻ: $SHARE_LINK"
+          fi
+
+          if [[ "$CLEANUP" == "true" ]]; then
+            echo "[INFO] Đang dọn file test trên Google Drive..."
+            rclone --config="$TARGET" deletefile "${REMOTE_DIR}/${FILE_NAME}" || true
+            rclone --config="$TARGET" rmdir "$REMOTE_DIR" || true
+          fi
+
+          rm -f "$TEST_FILE"
+          echo "[SUCCESS] rclone hoạt động bình thường trên GitHub Actions!"
+          EOF
+
+      - name: Cleanup temp secret files
+        if: always()
+        run: |
+          sudo rm -f /tmp/rclone_raw.secret /tmp/rclone_runtime.conf /tmp/rclone_test_*.txt
+          
