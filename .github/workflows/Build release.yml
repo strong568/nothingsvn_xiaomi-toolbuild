@@ -22,9 +22,6 @@ jobs:
         run: |
           docker rmi $(docker images -q) 2>/dev/null || true
           sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
             /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost \
             /usr/share/swift \
@@ -36,7 +33,7 @@ jobs:
         uses: easimon/maximize-build-space@master
         with:
           swap-size-mb: 1024
-          root-reserve-mb: 512
+          root-reserve-mb: 2048
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
@@ -71,51 +68,71 @@ jobs:
 
       - name: Pack ROM...
         run: |
-          touch /tmp/pack_start
           sudo bash packROM.sh
+
+      - name: Create Hybrid ZIP & Upload (uploadROM.sh)
+        env:
+          RCLONE_CONFIG_DATA: ${{ secrets.RCLONE_CONFIG }}
+          SKIP_CLEAN_OUT: 'true'
+        run: |
+          set -e
+          touch /tmp/pack_start
+
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -s https://rclone.org/install.sh | sudo bash
+          fi
+
+          if [ -n "$RCLONE_CONFIG_DATA" ]; then
+            if printf '%s' "$RCLONE_CONFIG_DATA" | grep -q '\['; then
+              printf '%s\n' "$RCLONE_CONFIG_DATA" > /tmp/rclone_gha.conf
+              chmod 600 /tmp/rclone_gha.conf
+              export RCLONE_CONFIG="/tmp/rclone_gha.conf"
+            else
+              export RCLONE_CONFIG="$RCLONE_CONFIG_DATA"
+            fi
+          fi
+
+          sudo -E bash uploadROM.sh
+          rm -f /tmp/rclone_gha.conf
 
       - name: Locate Built ROM & Free Build Temp Space
         run: |
           set -e
           work_dir=$(pwd)
+          OUTPUT_DIR="$work_dir/.rom_output"
           ROM_FILE=""
 
-          ROM_FILE=$(find "$work_dir" -maxdepth 4 -type f -name "*.zip" -newer /tmp/pack_start \
-            ! -path "*/.git/*" ! -path "*/bin/*" ! -path "*/build/baserom/*" \
-            ! -iname "magisk*" ! -iname "twrp*" \
-            -printf "%s %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d" " -f2-)
+          for dir in "$work_dir/out" "$work_dir/output" "$work_dir"; do
+            [ -d "$dir" ] || continue
+            ROM_FILE=$(find "$dir" -maxdepth 3 -type f -name "*.zip" -newer /tmp/pack_start \
+              ! -path "*/.git/*" ! -path "*/bin/*" ! -path "*/build/baserom/*" \
+              ! -path "*/.rom_output/*" ! -path "*/.release_parts/*" \
+              ! -iname "magisk*" ! -iname "twrp*" ! -iname "*-ota_full-*" \
+              -printf "%s %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d" " -f2-)
+            [ -n "$ROM_FILE" ] && [ -f "$ROM_FILE" ] && break
+          done
 
           if [ -z "$ROM_FILE" ] || [ ! -f "$ROM_FILE" ]; then
-            for dir in "$work_dir/out" "$work_dir/output" "$work_dir"; do
-              [ -d "$dir" ] || continue
-              ROM_FILE=$(find "$dir" -maxdepth 2 -type f -name "*.zip" \
-                ! -path "*/.git/*" ! -path "*/bin/*" ! -path "*/build/baserom/*" \
-                ! -iname "magisk*" ! -iname "twrp*" \
-                -printf "%s %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d" " -f2-)
-              [ -n "$ROM_FILE" ] && [ -f "$ROM_FILE" ] && break
-            done
-          fi
-
-          if [ -z "$ROM_FILE" ] || [ ! -f "$ROM_FILE" ]; then
-            echo "[ERROR] Không tìm thấy file ROM (.zip) sau khi chạy packROM.sh!"
+            echo "[ERROR] Không tìm thấy file Hybrid ROM (.zip) sau khi chạy uploadROM.sh!"
             exit 1
           fi
 
-          mkdir -p /tmp/rom_output
+          mkdir -p "$OUTPUT_DIR"
           ROM_NAME=$(basename "$ROM_FILE")
-          sudo mv -f "$ROM_FILE" "/tmp/rom_output/$ROM_NAME"
-          sudo chown -R "$(id -u):$(id -g)" /tmp/rom_output
 
-          ROM_PATH="/tmp/rom_output/$ROM_NAME"
+          sudo mv -f "$ROM_FILE" "$OUTPUT_DIR/$ROM_NAME"
+          sudo chown -R "$(id -u):$(id -g)" "$OUTPUT_DIR"
+
+          ROM_PATH="$OUTPUT_DIR/$ROM_NAME"
           ROM_SIZE_BYTES=$(stat -c%s "$ROM_PATH")
           ROM_SIZE_HUMAN=$(du -h "$ROM_PATH" | cut -f1)
           ROM_SHA256=$(sha256sum "$ROM_PATH" | awk '{print $1}')
 
-          # Dọn thư mục build tạm để dư dung lượng khi chia file 1.5G
-          sudo rm -rf "$work_dir/build" "$work_dir/out" 2>/dev/null || true
-          df -h /
+          sudo rm -rf "$work_dir/build" "$work_dir/out" "$work_dir/output" 2>/dev/null || true
+          sudo find "$work_dir" -maxdepth 1 -type f \( -name "*.zip" -o -name "*.tgz" \) -delete 2>/dev/null || true
+          df -h "$work_dir" /
 
-          echo "[INFO] ROM output: $ROM_PATH ($ROM_SIZE_HUMAN)"
+          echo "[INFO] Hybrid ROM output: $ROM_PATH ($ROM_SIZE_HUMAN)"
           echo "[INFO] SHA256: $ROM_SHA256"
 
           echo "ROM_PATH=$ROM_PATH" >> "$GITHUB_ENV"
@@ -159,7 +176,7 @@ jobs:
       - name: Split ROM into 1.5G Parts
         run: |
           set -e
-          SPLIT_DIR="/tmp/release_parts"
+          SPLIT_DIR="$(pwd)/.release_parts"
           rm -rf "$SPLIT_DIR"
           mkdir -p "$SPLIT_DIR"
 
@@ -167,15 +184,16 @@ jobs:
           if [ "$ROM_SIZE_BYTES" -gt "$MAX_BYTES" ]; then
             echo "[INFO] Dung lượng ROM ($ROM_SIZE_HUMAN) > 1.5G, đang chia nhỏ mỗi phần 1.5G..."
             split -b 1536M --numeric-suffixes=1 --suffix-length=3 "$ROM_PATH" "$SPLIT_DIR/${ROM_NAME}."
+            rm -f "$ROM_PATH"
             echo "IS_SPLIT=true" >> "$GITHUB_ENV"
           else
             echo "[INFO] Dung lượng ROM ($ROM_SIZE_HUMAN) <= 1.5G, giữ nguyên 1 file."
-            cp -f "$ROM_PATH" "$SPLIT_DIR/$ROM_NAME"
+            mv -f "$ROM_PATH" "$SPLIT_DIR/$ROM_NAME"
             echo "IS_SPLIT=false" >> "$GITHUB_ENV"
           fi
 
-          rm -f "$ROM_PATH"
           ls -lh "$SPLIT_DIR"
+          df -h "$(pwd)"
 
       - name: Prepare Release Info
         id: release_info
@@ -206,15 +224,15 @@ jobs:
               echo "- **Termux / Linux:** \`cat ${ROM_NAME}.* > ${ROM_NAME}\`"
               echo "- **Windows CMD:** \`copy /b ${ROM_NAME}.* ${ROM_NAME}\`"
             fi
-          } > /tmp/release_body.md
+          } > .release_body.md
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_info.outputs.tag_name }}
           name: ${{ steps.release_info.outputs.release_name }}
-          body_path: /tmp/release_body.md
-          files: /tmp/release_parts/*
+          body_path: .release_body.md
+          files: .release_parts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           
