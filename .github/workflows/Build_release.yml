@@ -14,31 +14,24 @@ on:
 jobs:
   Build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
     steps:
-      - name: Clean Unused Files & Maximize Build Space
-        run: |
-          docker rmi $(docker images -q) 2>/dev/null || true
-          sudo rm -rf \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/share/swift \
-            /etc/mysql \
-            /etc/php || true
-          sudo apt-get clean || true
-
       - name: Maximize build space
         uses: easimon/maximize-build-space@master
         with:
           swap-size-mb: 1024
-          root-reserve-mb: 2048
+          root-reserve-mb: 512
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
+          remove-codeql: 'true'
 
-      - name: Set up Time
+      - name: Clean Docker and APT cache
+        run: |
+          docker system prune -af || true
+          sudo apt-get autoremove -y --purge || true
+          sudo apt-get clean || true
+
+      - name: Set up Timezone
         run: |
           echo "Setting Vietnam timezone"
           sudo timedatectl set-timezone Asia/Ho_Chi_Minh
@@ -55,6 +48,7 @@ jobs:
       - name: Install Stuff
         run: |
           sudo bash setup.sh
+
 
       - name: Giving permission
         run: |
