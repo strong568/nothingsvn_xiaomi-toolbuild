@@ -92,7 +92,20 @@ jobs:
             fi
           fi
 
+          # sudo -E bash uploadROM.sh
           sudo -E bash uploadROM.sh
+
+          if [ -s .gdrive_link ]; then
+            GDRIVE_URL=$(cat .gdrive_link)
+            echo "[SUCCESS] Google Drive URL: $GDRIVE_URL"
+            echo "GDRIVE_URL=$GDRIVE_URL" >> "$GITHUB_ENV"
+          else
+            echo "[WARNING] Không lấy được link Google Drive."
+            echo "GDRIVE_URL=Không tạo được link" >> "$GITHUB_ENV"
+          fi
+
+          rm -f /tmp/rclone_gha.conf .gdrive_link
+          
           rm -f /tmp/rclone_gha.conf
 
       - name: Locate Built ROM & Free Build Temp Space
@@ -209,13 +222,16 @@ jobs:
           echo "release_name=$REL_NAME" >> "$GITHUB_OUTPUT"
 
           {
+                      
             echo "### Thông tin bản ROM"
             echo "- **File:** \`$ROM_NAME\`"
             echo "- **Dung lượng:** \`$ROM_SIZE_HUMAN\`"
             echo "- **SHA256:** \`$ROM_SHA256\`"
+            echo "- **Link tải full (Google Drive):** $GDRIVE_URL"
             echo "- **Link tải full (Gofile):** $GOFILE_URL"
             echo "- **Nguồn ROM:** \`$INPUT_URL\`"
             echo "- **Thời gian build:** \`$BUILD_TIME\`"
+
             if [ "$IS_SPLIT" = "true" ]; then
               echo ""
               echo "### Hướng dẫn ghép file (mỗi phần 1.5G)"
